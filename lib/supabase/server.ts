@@ -2,16 +2,44 @@ import { createServerClient } from "@supabase/ssr";
 import { createClient as createSupabaseAdmin } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 
-export function isSupabaseServerConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+export const UPOS_TABLES = {
+  properties: "upos_properties",
+  profiles: "upos_profiles",
+  rooms: "upos_rooms",
+  bookings: "upos_bookings",
+  bookingGuests: "upos_booking_guests",
+  payments: "upos_payments",
+  gallery: "upos_gallery_items",
+  webhookLogs: "upos_webhook_logs",
+} as const;
+
+export const UPOS_BUCKETS = {
+  guestIds: "upos-guest-ids",
+  media: "upos-media",
+} as const;
+
+function getSupabaseUrl(): string | undefined {
+  return process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+}
+
+function getSupabaseAnonKey(): string | undefined {
+  return (
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY
   );
 }
 
+function getSupabaseServiceKey(): string | undefined {
+  return process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+}
+
+export function isSupabaseServerConfigured(): boolean {
+  return Boolean(getSupabaseUrl() && getSupabaseAnonKey());
+}
+
 export async function createServerSupabaseClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const url = getSupabaseUrl();
+  const key = getSupabaseAnonKey();
   if (!url || !key) {
     return null;
   }
@@ -36,8 +64,8 @@ export async function createServerSupabaseClient() {
 }
 
 export function createAdminSupabaseClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const url = getSupabaseUrl();
+  const serviceKey = getSupabaseServiceKey();
   if (!url || !serviceKey) {
     return null;
   }

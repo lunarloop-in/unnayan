@@ -56,6 +56,7 @@ export interface CreateBookingInput {
     id_type: IdDocumentType;
     id_last4: string;
     id_document_name?: string;
+    id_document_path?: string;
   }>;
 }
 
@@ -67,6 +68,7 @@ export interface HomestayState {
   webhookLogs: WebhookLogRecord[];
   staff: StaffProfile[];
   activeRole: UserRole;
+  dbConnected: boolean;
   hydrated: boolean;
 }
 
@@ -119,8 +121,17 @@ const DEFAULT_STATE: HomestayState = {
   webhookLogs: SEED_WEBHOOK_LOGS,
   staff: SEED_STAFF,
   activeRole: "owner",
+  dbConnected: false,
   hydrated: false,
 };
+
+function syncToSupabase(action: string, payload: Record<string, unknown>) {
+  void fetch("/api/upos/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, payload }),
+  }).catch(() => {});
+}
 
 const HomestayContext = createContext<HomestayContextValue | null>(null);
 
@@ -129,7 +140,35 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    queueMicrotask(() => {
+
+    async function hydrateFromSupabase() {
+      try {
+        const res = await fetch("/api/upos/sync", { cache: "no-store" });
+        const data = (await res.json()) as {
+          connected?: boolean;
+          property?: PropertyRecord;
+          rooms?: RoomRecord[];
+          bookings?: BookingRecord[];
+          payments?: PaymentRecord[];
+          webhookLogs?: WebhookLogRecord[];
+        };
+        if (active && data.connected && data.property) {
+          setState((prev) => ({
+            ...prev,
+            property: data.property!,
+            rooms: data.rooms && data.rooms.length > 0 ? data.rooms : prev.rooms,
+            bookings: data.bookings ?? prev.bookings,
+            payments: data.payments ?? prev.payments,
+            webhookLogs: data.webhookLogs ?? prev.webhookLogs,
+            dbConnected: true,
+            hydrated: true,
+          }));
+          return;
+        }
+      } catch {
+        // fallback to localStorage sandbox
+      }
+
       if (!active) return;
       try {
         const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
@@ -142,6 +181,7 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
               ...prev.property,
               ...(parsed.property ?? {}),
             },
+            dbConnected: false,
             hydrated: true,
           }));
           return;
@@ -150,7 +190,9 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
         // ignore storage errors
       }
       setState((prev) => ({ ...prev, hydrated: true }));
-    });
+    }
+
+    void hydrateFromSupabase();
     return () => {
       active = false;
     };
@@ -271,9 +313,11 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
         is_primary: g.is_primary,
         id_type: g.id_type,
         id_last4: g.id_last4.slice(-4),
-        id_document_path: g.id_document_name
-          ? `${state.property.id}/${id}/${g.id_document_name}`
-          : null,
+        id_document_path:
+          g.id_document_path ||
+          (g.id_document_name
+            ? `${state.property.id}/${id}/${g.id_document_name}`
+            : null),
         created_at: now,
       }));
 
@@ -420,6 +464,42 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
         webhookLogs: [...newLogs, ...prev.webhookLogs],
       }));
 
+      syncToSupabase("create_booking", {
+        booking_code: newBooking.booking_code,
+        room_id: newBooking.room_id,
+        room_ids: newBooking.room_ids,
+        is_whole_villa: newBooking.is_whole_villa,
+        source: newBooking.source,
+        status: newBooking.status,
+        check_in: newBooking.check_in,
+        check_out: newBooking.check_out,
+        adults_count: newBooking.adults_count,
+        children_count: newBooking.children_count,
+        subtotal_amount: newBooking.subtotal_amount,
+        gst_amount: newBooking.gst_amount,
+        discount_amount: newBooking.discount_amount,
+        total_amount: newBooking.total_amount,
+        deposit_amount: newBooking.deposit_amount,
+        paid_amount: newBooking.paid_amount,
+        balance_due: newBooking.balance_due,
+        payment_status: newBooking.payment_status,
+        payment_method: newBooking.payment_method,
+        primary_guest_name: newBooking.primary_guest_name,
+        primary_guest_phone: newBooking.primary_guest_phone,
+        primary_guest_email: newBooking.primary_guest_email,
+        primary_guest_address: newBooking.primary_guest_address,
+        notes: newBooking.notes,
+        reference_no: input.reference_no ?? null,
+        guests: guests.map((g) => ({
+          full_name: g.full_name,
+          age: g.age,
+          is_primary: g.is_primary,
+          id_type: g.id_type,
+          id_last4: g.id_last4,
+          id_document_path: g.id_document_path,
+        })),
+      });
+
       return { ok: true as const, booking: newBooking };
     },
     [state.bookings, state.property, state.rooms]
@@ -479,6 +559,7 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
           webhookLogs: [...addedLogs, ...prev.webhookLogs],
         };
       });
+      syncToSupabase("update_booking_status", { id: bookingId, status });
     },
     []
   );
@@ -568,8 +649,19 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
           webhookLogs: [confirmLog, ...prev.webhookLogs],
         };
       });
+      const bk = state.bookings.find((b) => b.id === bookingId);
+      if (bk) {
+        syncToSupabase("record_payment", {
+          booking_id: bk.id,
+          amount: bk.balance_due > 0 ? bk.balance_due : bk.total_amount,
+          total_amount: bk.total_amount,
+          method,
+          reference_no: referenceNo ?? null,
+          current_status: bk.status,
+        });
+      }
     },
-    []
+    [state.bookings]
   );
 
   const saveRoom = useCallback(
@@ -590,8 +682,12 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
         };
         return { ...prev, rooms: [...prev.rooms, newRoom] };
       });
+      syncToSupabase("save_room", {
+        ...roomInput,
+        property_id: state.property.id,
+      });
     },
-    []
+    [state.property.id]
   );
 
   const deleteRoom = useCallback((roomId: string) => {
@@ -599,16 +695,19 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       rooms: prev.rooms.filter((r) => r.id !== roomId),
     }));
+    syncToSupabase("delete_room", { id: roomId });
   }, []);
 
   const toggleRoomActive = useCallback((roomId: string) => {
+    const existing = state.rooms.find((r) => r.id === roomId);
     setState((prev) => ({
       ...prev,
       rooms: prev.rooms.map((r) =>
         r.id === roomId ? { ...r, is_active: !r.is_active } : r
       ),
     }));
-  }, []);
+    syncToSupabase("toggle_room", { id: roomId, is_active: existing ? !existing.is_active : false });
+  }, [state.rooms]);
 
   const triggerWebhook = useCallback(
     async (
@@ -681,7 +780,8 @@ export function HomestayProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       property: { ...prev.property, ...partial },
     }));
-  }, []);
+    syncToSupabase("update_property", { id: state.property.id, ...partial });
+  }, [state.property.id]);
 
   const addStaffMember = useCallback(
     (member: Omit<StaffProfile, "id" | "property_id">) => {

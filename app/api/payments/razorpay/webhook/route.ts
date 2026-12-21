@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { verifyRazorpayWebhookSignature } from "@/lib/razorpay";
-import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import {
+  createAdminSupabaseClient,
+  UPOS_TABLES,
+} from "@/lib/supabase/server";
 import { dispatchN8nWebhook } from "@/lib/n8n";
 import { UNNAYAN_PROPERTY } from "@/lib/seed-data";
 
@@ -43,16 +46,17 @@ export async function POST(request: Request) {
     const bookingId = paymentEntity.notes?.booking_id;
     if (bookingId) {
       await admin
-        .from("bookings")
+        .from(UPOS_TABLES.bookings)
         .update({
-          payment_status: "paid",
+          payment_status: "deposit_paid",
           payment_method: "razorpay",
           status: "confirmed",
+          paid_amount: (paymentEntity.amount ?? 0) / 100,
           hold_expires_at: null,
         })
         .eq("id", bookingId);
 
-      await admin.from("payments").upsert(
+      await admin.from(UPOS_TABLES.payments).upsert(
         {
           property_id: UNNAYAN_PROPERTY.id,
           booking_id: bookingId,

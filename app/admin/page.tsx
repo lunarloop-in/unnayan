@@ -1181,26 +1181,77 @@ export default function AdminPage() {
                 <div className="border border-hairline p-4 space-y-2 bg-mist/50">
                   <span className="font-display text-[10px] uppercase tracking-[0.14em] text-obsidian flex items-center gap-1.5">
                     <Lock className="h-3 w-3 text-brass" />
-                    Guest ID Documents (Private Bucket)
+                    Guest ID Documents (Private Bucket: upos-guest-ids)
                   </span>
                   {selectedBooking.guests && selectedBooking.guests.length > 0 ? (
                     <div className="space-y-2">
-                      {selectedBooking.guests.map((g) => (
-                        <div
-                          key={g.id}
-                          className="flex items-center justify-between bg-canvas border border-hairline px-3 py-2"
-                        >
-                          <div>
-                            <p className="font-medium text-obsidian">{g.full_name}</p>
-                            <p className="text-[10.5px] text-muted-ink uppercase">
-                              {g.id_type ?? "ID"} · •••• {g.id_last4 ?? "0000"}
-                            </p>
+                      {selectedBooking.guests.map((g) => {
+                        const paths = (g.id_document_path ?? "")
+                          .split("||")
+                          .map((p) => p.trim())
+                          .filter(Boolean);
+                        return (
+                          <div
+                            key={g.id}
+                            className="bg-canvas border border-hairline px-3 py-2.5 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <p className="font-medium text-obsidian">
+                                  {g.full_name}{" "}
+                                  {g.is_primary && (
+                                    <span className="text-[10px] font-display uppercase tracking-[0.1em] text-brass-dark ml-1">
+                                      Primary
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[10.5px] text-muted-ink uppercase">
+                                  {g.id_type ?? "ID"} · •••• {g.id_last4 ?? "0000"}
+                                  {g.age ? ` · Age ${g.age}` : ""}
+                                </p>
+                              </div>
+                              <span className="inline-flex items-center gap-1 text-[10px] text-[#1e462f] shrink-0">
+                                <CheckCircle2 className="h-3 w-3" />
+                                {paths.length} ID{paths.length === 1 ? "" : "s"}
+                              </span>
+                            </div>
+
+                            {paths.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-hairline">
+                                {paths.map((p, idx) => (
+                                  <button
+                                    key={p}
+                                    type="button"
+                                    onClick={async () => {
+                                      const res = await fetch("/api/upos/sync", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({
+                                          action: "get_id_signed_url",
+                                          payload: { path: p },
+                                        }),
+                                      });
+                                      const data = (await res.json()) as {
+                                        ok?: boolean;
+                                        url?: string;
+                                      };
+                                      if (data.ok && data.url) {
+                                        window.open(data.url, "_blank", "noopener,noreferrer");
+                                      } else {
+                                        flash("ID preview available once uploaded to live Supabase storage.");
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 border border-hairline bg-mist px-2.5 py-1 text-[10px] font-display uppercase tracking-[0.1em] text-obsidian hover:border-obsidian cursor-pointer"
+                                  >
+                                    <Eye className="h-3 w-3 text-brass" />
+                                    <span>View ID {paths.length > 1 ? idx + 1 : ""}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          <span className="inline-flex items-center gap-1 text-[10px] text-[#1e462f]">
-                            <CheckCircle2 className="h-3 w-3" /> Verified Path
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className="text-muted-ink">No digital ID attached yet.</p>

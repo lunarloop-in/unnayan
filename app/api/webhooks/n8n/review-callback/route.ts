@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import {
+  createAdminSupabaseClient,
+  UPOS_TABLES,
+} from "@/lib/supabase/server";
 
 const callbackSchema = z.object({
   booking_id: z.string().min(1),
@@ -28,7 +31,7 @@ export async function POST(request: Request) {
 
     if (admin) {
       const { error } = await admin
-        .from("bookings")
+        .from(UPOS_TABLES.bookings)
         .update({ review_sent_at: timestamp })
         .eq("id", parsed.data.booking_id);
       if (error) {

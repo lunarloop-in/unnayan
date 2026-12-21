@@ -7,6 +7,8 @@ import {
   Plus,
   Trash2,
   Upload,
+  FileText,
+  X,
   CheckCircle2,
   AlertCircle,
   ShieldCheck,
@@ -45,12 +47,60 @@ import type {
 
 export type CheckinFormMode = "online" | "walkin_qr" | "caretaker_assisted";
 
+interface UploadedIdFile {
+  id: string;
+  file: File;
+  name: string;
+  sizeLabel: string;
+}
+
 interface CoGuestRow {
   full_name: string;
   age: string;
   id_type: IdDocumentType;
   id_last4: string;
-  fileName: string;
+  files: UploadedIdFile[];
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function toUploadedIdItems(fileList: FileList | null): UploadedIdFile[] {
+  if (!fileList) return [];
+  const items: UploadedIdFile[] = [];
+  for (let i = 0; i < fileList.length; i += 1) {
+    const f = fileList.item(i);
+    if (!f) continue;
+    items.push({
+      id: `${f.name}-${f.size}-${f.lastModified}-${i}`,
+      file: f,
+      name: f.name,
+      sizeLabel: formatFileSize(f.size),
+    });
+  }
+  return items;
+}
+
+async function uploadIdFiles(
+  files: UploadedIdFile[],
+  folder: string
+): Promise<string[]> {
+  const uploadedPaths: string[] = [];
+  for (const item of files) {
+    const fd = new FormData();
+    fd.append("file", item.file);
+    fd.append("folder", folder);
+    const res = await fetch("/api/upos/upload-id", { method: "POST", body: fd });
+    const data = (await res.json()) as { ok?: boolean; path?: string; error?: string };
+    if (!res.ok || !data.ok || !data.path) {
+      throw new Error(data.error || `Failed to upload ${item.name}`);
+    }
+    uploadedPaths.push(data.path);
+  }
+  return uploadedPaths;
 }
 
 interface BookingCheckinFormProps {
@@ -112,7 +162,7 @@ export function BookingCheckinForm({
   const [guestAddress, setGuestAddress] = useState("");
   const [primaryIdType, setPrimaryIdType] = useState<IdDocumentType>("aadhaar");
   const [primaryIdLast4, setPrimaryIdLast4] = useState("");
-  const [primaryIdFile, setPrimaryIdFile] = useState("");
+  const [primaryIdFiles, setPrimaryIdFiles] = useState<UploadedIdFile[]>([]);
   const [notes, setNotes] = useState("");
   const [depositAccepted, setDepositAccepted] = useState(true);
 
@@ -186,8 +236,35 @@ export function BookingCheckinForm({
   const handleAddCoGuest = () => {
     setCoGuests((prev) => [
       ...prev,
-      { full_name: "", age: "", id_type: "aadhaar", id_last4: "", fileName: "" },
+      { full_name: "", age: "", id_type: "aadhaar", id_last4: "", files: [] },
     ]);
+  };
+
+  const handlePrimaryFilesChange = (fileList: FileList | null) => {
+    const incoming = toUploadedIdItems(fileList);
+    if (incoming.length === 0) return;
+    setPrimaryIdFiles((prev) => {
+      const existingKeys = new Set(prev.map((p) => `${p.name}-${p.file.size}`));
+      const uniqueNew = incoming.filter(
+        (item) => !existingKeys.has(`${item.name}-${item.file.size}`)
+      );
+      return [...prev, ...uniqueNew];
+    });
+  };
+
+  const handleCoGuestFilesChange = (idx: number, fileList: FileList | null) => {
+    const incoming = toUploadedIdItems(fileList);
+    if (incoming.length === 0) return;
+    setCoGuests((prev) =>
+      prev.map((cg, i) => {
+        if (i !== idx) return cg;
+        const existingKeys = new Set(cg.files.map((p) => `${p.name}-${p.file.size}`));
+        const uniqueNew = incoming.filter(
+          (item) => !existingKeys.has(`${item.name}-${item.file.size}`)
+        );
+        return { ...cg, files: [...cg.files, ...uniqueNew] };
+      })
+    );
   };
 
   const handleRemoveCoGuest = (index: number) => {
@@ -264,6 +341,13 @@ export function BookingCheckinForm({
             : generatePaymentRef("CASH-FD", 5);
       }
 
+      const uploadFolder = generatePaymentRef("checkin", 8);
+      const uploadedPrimaryPaths = await uploadIdFiles(primaryIdFiles, uploadFolder);
+      const validCoGuests = coGuests.filter((cg) => cg.full_name.trim());
+      const uploadedCoGuestPaths = await Promise.all(
+        validCoGuests.map((cg) => uploadIdFiles(cg.files, uploadFolder))
+      );
+
       const result = createBooking({
         room_id: selectedRooms[0].id,
         room_ids: effectiveRoomIds,
@@ -288,18 +372,18 @@ export function BookingCheckinForm({
             is_primary: true,
             id_type: primaryIdType,
             id_last4: primaryIdLast4 || "0000",
-            id_document_name: primaryIdFile || "primary-id-uploaded.jpg",
+            id_document_name: primaryIdFiles.map((f) => f.name).join(", ") || undefined,
+            id_document_path: uploadedPrimaryPaths.join("||") || undefined,
           },
-          ...coGuests
-            .filter((cg) => cg.full_name.trim())
-            .map((cg) => ({
-              full_name: cg.full_name.trim(),
-              age: cg.age ? Number(cg.age) : null,
-              is_primary: false,
-              id_type: cg.id_type,
-              id_last4: cg.id_last4 || "0000",
-              id_document_name: cg.fileName || undefined,
-            })),
+          ...validCoGuests.map((cg, idx) => ({
+            full_name: cg.full_name.trim(),
+            age: cg.age ? Number(cg.age) : null,
+            is_primary: false,
+            id_type: cg.id_type,
+            id_last4: cg.id_last4 || "0000",
+            id_document_name: cg.files.map((f) => f.name).join(", ") || undefined,
+            id_document_path: uploadedCoGuestPaths[idx]?.join("||") || undefined,
+          })),
         ],
       });
 
@@ -392,7 +476,7 @@ export function BookingCheckinForm({
               setGuestPhone("");
               setGuestEmail("");
               setPrimaryIdLast4("");
-              setPrimaryIdFile("");
+              setPrimaryIdFiles([]);
               setCoGuests([]);
             }}
           >
@@ -682,8 +766,16 @@ export function BookingCheckinForm({
               />
             </div>
 
-            <div className="sm:col-span-2 space-y-1.5">
-              <Label htmlFor="g-id-file">Upload ID Document (JPG / PNG / PDF · Max 5MB)</Label>
+            <div className="sm:col-span-2 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="g-id-file">
+                  Upload ID Documents — Multiple Guests / Front & Back (JPG, PNG, PDF · Max 5MB each)
+                </Label>
+                <span className="text-[10.5px] font-display uppercase tracking-[0.12em] text-brass-dark tabular-nums">
+                  {primaryIdFiles.length} file{primaryIdFiles.length === 1 ? "" : "s"} attached
+                </span>
+              </div>
+
               <label
                 htmlFor="g-id-file"
                 className="flex cursor-pointer items-center justify-between border border-dashed border-obsidian/35 bg-mist/60 px-4 py-3.5 hover:border-obsidian transition-colors"
@@ -691,33 +783,70 @@ export function BookingCheckinForm({
                 <span className="inline-flex items-center gap-2.5 text-xs text-slate-ink truncate">
                   <Upload className="h-4 w-4 text-brass shrink-0" />
                   <span className="truncate">
-                    {primaryIdFile || "Upload Aadhaar, Passport, or Driving License"}
+                    {primaryIdFiles.length === 0
+                      ? "Select one or multiple ID files (Aadhaar, Passport, DL)"
+                      : "Add more guest ID files"}
                   </span>
                 </span>
                 <span className="font-display text-[10px] uppercase tracking-[0.12em] text-obsidian shrink-0 ml-3">
-                  Browse
+                  {primaryIdFiles.length === 0 ? "Browse Files" : "+ Add More"}
                 </span>
                 <input
                   id="g-id-file"
                   type="file"
+                  multiple
                   accept="image/*,.pdf"
                   className="hidden"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setPrimaryIdFile(f.name);
+                    handlePrimaryFilesChange(e.target.files);
+                    e.target.value = "";
                   }}
                 />
               </label>
+
+              {primaryIdFiles.length > 0 && (
+                <ul className="space-y-1.5">
+                  {primaryIdFiles.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 border border-hairline bg-canvas px-3 py-2 text-xs"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <FileText className="h-3.5 w-3.5 text-brass shrink-0" />
+                        <span className="truncate text-obsidian">{item.name}</span>
+                        <span className="text-[10.5px] text-muted-ink shrink-0 tabular-nums">
+                          {item.sizeLabel}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrimaryIdFiles((prev) => prev.filter((f) => f.id !== item.id))
+                        }
+                        className="p-1 text-muted-ink hover:text-[#991b1b] cursor-pointer"
+                        aria-label={`Remove ${item.name}`}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Section 3: Co-Guests */}
+        {/* Section 3: Additional / Co-Guests with Individual Multi-ID Upload */}
         <div className="border border-hairline bg-canvas p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-hairline pb-3">
-            <h3 className="font-display text-xs font-medium uppercase tracking-[0.16em] text-obsidian">
-              03 · Co-Guests (Optional)
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
+            <div>
+              <h3 className="font-display text-xs font-medium uppercase tracking-[0.16em] text-obsidian">
+                03 · Additional Guests & Their IDs
+              </h3>
+              <p className="text-[11px] text-muted-ink mt-1">
+                Add every accompanying adult or child and attach their government ID document(s).
+              </p>
+            </div>
             <Button
               type="button"
               variant="outline"
@@ -725,102 +854,177 @@ export function BookingCheckinForm({
               onClick={handleAddCoGuest}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Add Co-Guest</span>
+              <span>Add Guest</span>
             </Button>
           </div>
 
           {coGuests.length === 0 ? (
             <p className="text-xs text-muted-ink">
-              Traveling with family or friends? Add co-guest details for check-in.
+              Traveling with more guests? Click <strong>Add Guest</strong> to enter each person’s details and upload their IDs separately — or attach all IDs directly inside Section 02 above.
             </p>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-4">
               {coGuests.map((cg, idx) => (
                 <div
                   key={idx}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-4 border border-hairline bg-mist/40 items-end"
+                  className="p-4 border border-hairline bg-mist/40 space-y-3"
                 >
-                  <div className="sm:col-span-4 space-y-1">
-                    <Label>Full Name</Label>
-                    <Input
-                      value={cg.full_name}
-                      placeholder="Guest name"
-                      onChange={(e) =>
-                        setCoGuests((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, full_name: e.target.value } : item
-                          )
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-2 space-y-1">
-                    <Label>Age</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={120}
-                      value={cg.age}
-                      placeholder="28"
-                      onChange={(e) =>
-                        setCoGuests((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, age: e.target.value } : item
-                          )
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-3 space-y-1">
-                    <Label>ID Type</Label>
-                    <Select
-                      value={cg.id_type}
-                      onValueChange={(v) =>
-                        setCoGuests((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, id_type: v as IdDocumentType } : item
-                          )
-                        )
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {Object.entries(ID_TYPE_LABELS).map(([k, label]) => (
-                          <SelectItem key={k} value={k}>
-                            {label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="sm:col-span-2 space-y-1">
-                    <Label>Last 4</Label>
-                    <Input
-                      maxLength={4}
-                      placeholder="1234"
-                      value={cg.id_last4}
-                      onChange={(e) =>
-                        setCoGuests((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? { ...item, id_last4: e.target.value.replace(/\D/g, "") }
-                              : item
-                          )
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-1 flex justify-end">
+                  <div className="flex items-center justify-between">
+                    <span className="font-display text-[10px] font-medium uppercase tracking-[0.14em] text-brass-dark">
+                      Guest {idx + 2}
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleRemoveCoGuest(idx)}
-                      className="inline-flex h-10 w-10 items-center justify-center border border-hairline text-muted-ink hover:text-[#991b1b] hover:border-[#991b1b] cursor-pointer"
-                      aria-label="Remove co-guest"
+                      className="inline-flex items-center gap-1 text-[10.5px] text-muted-ink hover:text-[#991b1b] cursor-pointer"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Remove</span>
                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-5 space-y-1">
+                      <Label>Full Name</Label>
+                      <Input
+                        value={cg.full_name}
+                        placeholder="Guest full name"
+                        onChange={(e) =>
+                          setCoGuests((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, full_name: e.target.value } : item
+                            )
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-1">
+                      <Label>Age</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={120}
+                        value={cg.age}
+                        placeholder="28"
+                        onChange={(e) =>
+                          setCoGuests((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, age: e.target.value } : item
+                            )
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="sm:col-span-3 space-y-1">
+                      <Label>ID Type</Label>
+                      <Select
+                        value={cg.id_type}
+                        onValueChange={(v) =>
+                          setCoGuests((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, id_type: v as IdDocumentType } : item
+                            )
+                          )
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {Object.entries(ID_TYPE_LABELS).map(([k, label]) => (
+                            <SelectItem key={k} value={k}>
+                              {label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2 space-y-1">
+                      <Label>Last 4</Label>
+                      <Input
+                        maxLength={4}
+                        placeholder="1234"
+                        value={cg.id_last4}
+                        onChange={(e) =>
+                          setCoGuests((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, id_last4: e.target.value.replace(/\D/g, "") }
+                                : item
+                            )
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {/* Per-guest multi-ID upload */}
+                  <div className="space-y-2 pt-1">
+                    <label
+                      htmlFor={`cg-id-${idx}`}
+                      className="flex cursor-pointer items-center justify-between border border-dashed border-obsidian/30 bg-canvas px-3.5 py-2.5 hover:border-obsidian transition-colors text-xs"
+                    >
+                      <span className="inline-flex items-center gap-2 text-slate-ink truncate">
+                        <Upload className="h-3.5 w-3.5 text-brass shrink-0" />
+                        <span>
+                          {cg.files.length === 0
+                            ? "Upload this guest's ID document(s) (front/back)"
+                            : `Add more ID files (${cg.files.length} attached)`}
+                        </span>
+                      </span>
+                      <span className="font-display text-[9.5px] uppercase tracking-[0.12em] text-obsidian shrink-0 ml-2">
+                        {cg.files.length === 0 ? "Browse" : "+ Add"}
+                      </span>
+                      <input
+                        id={`cg-id-${idx}`}
+                        type="file"
+                        multiple
+                        accept="image/*,.pdf"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleCoGuestFilesChange(idx, e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+
+                    {cg.files.length > 0 && (
+                      <ul className="space-y-1">
+                        {cg.files.map((item) => (
+                          <li
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 border border-hairline bg-canvas px-3 py-1.5 text-[11.5px]"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <FileText className="h-3 w-3 text-brass shrink-0" />
+                              <span className="truncate text-obsidian">{item.name}</span>
+                              <span className="text-[10px] text-muted-ink shrink-0">
+                                {item.sizeLabel}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCoGuests((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? {
+                                          ...row,
+                                          files: row.files.filter((f) => f.id !== item.id),
+                                        }
+                                      : row
+                                  )
+                                )
+                              }
+                              className="text-muted-ink hover:text-[#991b1b] cursor-pointer"
+                              aria-label={`Remove ${item.name}`}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
               ))}

@@ -8,15 +8,15 @@ export async function GET(request: Request) {
   const supabase = await createServerSupabaseClient();
 
   if (supabase) {
-    const { data, error } = await supabase.rpc("get_room_unavailable_ranges", {
-      p_property_slug: slug,
-    });
+    const { data, error } = await supabase.rpc(
+      "upos_get_room_unavailable_ranges",
+      { p_property_slug: slug }
+    );
     if (!error && Array.isArray(data)) {
       return NextResponse.json({ ranges: data, source: "supabase" });
     }
   }
 
-  // PII-safe fallback returning ONLY room_id, check_in, check_out
   const ranges = SEED_BOOKINGS.filter((b) =>
     ["pending", "confirmed", "checked_in"].includes(b.status)
   ).map((b) => ({

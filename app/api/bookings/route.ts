@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import {
+  createAdminSupabaseClient,
+  UPOS_TABLES,
+} from "@/lib/supabase/server";
 import { dispatchN8nWebhook } from "@/lib/n8n";
 import {
   calculateStayPricing,
@@ -11,17 +14,22 @@ import { SEED_ROOMS, UNNAYAN_PROPERTY } from "@/lib/seed-data";
 
 const createBookingSchema = z.object({
   room_id: z.string().min(1),
+  room_ids: z.array(z.string()).optional(),
+  is_whole_villa: z.boolean().optional(),
   source: z.enum(["pos_qr", "pos_caretaker", "whatsapp_online", "direct_web"]),
   check_in: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   check_out: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  adults_count: z.number().int().min(1).max(12).default(1),
-  children_count: z.number().int().min(0).max(8).default(0),
+  adults_count: z.number().int().min(1).max(20).default(1),
+  children_count: z.number().int().min(0).max(12).default(0),
   primary_guest_name: z.string().min(2),
   primary_guest_phone: z.string().min(7),
   primary_guest_email: z.string().email().optional().or(z.literal("")),
   primary_guest_address: z.string().optional(),
   notes: z.string().optional(),
-  payment_method: z.enum(["upi", "cash", "razorpay", "phonepe"]).optional().nullable(),
+  payment_method: z
+    .enum(["upi", "cash", "razorpay", "phonepe"])
+    .optional()
+    .nullable(),
 });
 
 export async function POST(request: Request) {
@@ -45,34 +53,55 @@ export async function POST(request: Request) {
     }
 
     const admin = createAdminSupabaseClient();
-    const bookingCode = generateBookingCode("UH");
+    const bookingCode = generateBookingCode(input.is_whole_villa ? "UH-V" : "UH");
 
     if (admin) {
-      // Expire abandoned online checkout holds before atomic insert
-      await admin.rpc("expire_stale_booking_holds");
+      await admin.rpc("upos_expire_stale_holds");
 
-      const { data: room, error: roomErr } = await admin
-        .from("rooms")
-        .select("id, property_id, name, price_per_night")
-        .eq("id", input.room_id)
+      const targetIds =
+        input.room_ids && input.room_ids.length > 0
+          ? input.room_ids
+          : [input.room_id];
+
+      const { data: property } = await admin
+        .from(UPOS_TABLES.properties)
+        .select("*")
+        .eq("slug", process.env.DEFAULT_PROPERTY_SLUG || UNNAYAN_PROPERTY.slug)
         .single();
 
-      if (roomErr || !room) {
+      const { data: matchedRooms, error: roomErr } = await admin
+        .from(UPOS_TABLES.rooms)
+        .select("id, property_id, name, price_per_night")
+        .in("id", targetIds);
+
+      if (roomErr || !matchedRooms || matchedRooms.length === 0) {
         return NextResponse.json({ error: "Room not found" }, { status: 404 });
       }
 
+      const nightlySum = input.is_whole_villa
+        ? Number(property?.whole_villa_price ?? UNNAYAN_PROPERTY.whole_villa_price)
+        : matchedRooms.reduce((sum, r) => sum + Number(r.price_per_night), 0);
+
+      const gstRate = Number(property?.gst_rate ?? UNNAYAN_PROPERTY.gst_rate);
+      const depositPercent = Number(
+        property?.online_deposit_percent ?? UNNAYAN_PROPERTY.online_deposit_percent
+      );
       const pricing = calculateStayPricing(
-        Number(room.price_per_night),
+        nightlySum,
         nights,
-        UNNAYAN_PROPERTY.gst_rate
+        gstRate,
+        0,
+        depositPercent
       );
 
       const { data: created, error: insertErr } = await admin
-        .from("bookings")
+        .from(UPOS_TABLES.bookings)
         .insert({
           booking_code: bookingCode,
-          property_id: room.property_id,
-          room_id: room.id,
+          property_id: matchedRooms[0].property_id,
+          room_id: matchedRooms[0].id,
+          room_ids: matchedRooms.map((r) => r.id),
+          is_whole_villa: Boolean(input.is_whole_villa),
           source: input.source,
           status: "pending",
           check_in: input.check_in,
@@ -83,6 +112,9 @@ export async function POST(request: Request) {
           gst_amount: pricing.gst,
           discount_amount: 0,
           total_amount: pricing.total,
+          deposit_amount: pricing.depositAmount,
+          paid_amount: 0,
+          balance_due: pricing.total,
           payment_status: "unpaid",
           payment_method: input.payment_method ?? null,
           primary_guest_name: input.primary_guest_name,
@@ -99,7 +131,6 @@ export async function POST(request: Request) {
         .single();
 
       if (insertErr) {
-        // PostgreSQL exclusion_violation = 23P01
         if (insertErr.code === "23P01") {
           return NextResponse.json(
             {
@@ -114,15 +145,19 @@ export async function POST(request: Request) {
 
       await dispatchN8nWebhook({
         eventType: "booking.confirmed",
-        endpointUrl: process.env.N8N_BOOKING_CONFIRMED_WEBHOOK_URL,
+        endpointUrl:
+          property?.whatsapp_webhook_url ||
+          process.env.N8N_BOOKING_CONFIRMED_WEBHOOK_URL,
         propertySlug: UNNAYAN_PROPERTY.slug,
-        payload: { booking: created, room_name: room.name },
+        payload: {
+          booking: created,
+          rooms: matchedRooms.map((r) => r.name),
+        },
       });
 
       return NextResponse.json({ booking: created, mode: "supabase" }, { status: 201 });
     }
 
-    // Sandbox response when Supabase service key is not configured
     const room = SEED_ROOMS.find((r) => r.id === input.room_id);
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
@@ -130,7 +165,9 @@ export async function POST(request: Request) {
     const pricing = calculateStayPricing(
       room.price_per_night,
       nights,
-      UNNAYAN_PROPERTY.gst_rate
+      UNNAYAN_PROPERTY.gst_rate,
+      0,
+      UNNAYAN_PROPERTY.online_deposit_percent
     );
 
     return NextResponse.json(

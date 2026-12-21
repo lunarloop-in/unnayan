@@ -1,26 +1,186 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-canvas: var(--bg-canvas);
+  --color-mist: var(--bg-mist);
+  --color-stone: var(--bg-stone);
+  --color-obsidian: var(--ink-primary);
+  --color-slate-ink: var(--ink-secondary);
+  --color-muted-ink: var(--ink-muted);
+  --color-brass: var(--accent-brass);
+  --color-brass-dark: var(--accent-brass-dark);
+  --color-brass-soft: var(--accent-brass-soft);
+  --color-hairline: var(--border-hairline);
+  --color-strong-border: var(--border-strong);
+
+  --color-card: var(--bg-canvas);
+  --color-card-foreground: var(--ink-primary);
+  --color-popover: var(--bg-canvas);
+  --color-popover-foreground: var(--ink-primary);
+  --color-primary: var(--ink-primary);
+  --color-primary-foreground: #ffffff;
+  --color-secondary: var(--bg-mist);
+  --color-secondary-foreground: var(--ink-primary);
+  --color-muted: var(--bg-mist);
+  --color-muted-foreground: var(--ink-muted);
+  --color-accent: var(--accent-brass-soft);
+  --color-accent-foreground: var(--ink-primary);
+  --color-destructive: #991b1b;
+  --color-destructive-foreground: #ffffff;
+  --color-border: var(--border-hairline);
+  --color-input: var(--border-hairline);
+  --color-ring: var(--accent-brass);
+
+  --font-display: var(--font-plus-jakarta), "Plus Jakarta Sans", sans-serif;
+  --font-sans: var(--font-inter), "Inter", sans-serif;
+  --font-serif: var(--font-cormorant), "Cormorant Garamond", Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --radius-none: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+:root {
+  --background: #ffffff;
+  --foreground: #0d0d0d;
+  --bg-canvas: #ffffff;
+  --bg-mist: #f3f3f1;
+  --bg-stone: #e9e9e5;
+  --ink-primary: #0d0d0d;
+  --ink-secondary: #4a4a47;
+  --ink-muted: #767671;
+  --accent-brass: #b59449;
+  --accent-brass-dark: #947632;
+  --accent-brass-soft: #f7f2e6;
+  --border-hairline: #e2e2de;
+  --border-strong: #171717;
+  --radius: 0px;
+}
+
+@layer base {
+  * {
+    border-color: var(--border-hairline);
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--bg-canvas);
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-inter), "Inter", system-ui, sans-serif;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* --------------------------------------------------------------------------
+ * Custom Architectural Editorial Utilities (matching reference design system)
+ * -------------------------------------------------------------------------- */
+
+.font-editorial-display {
+  font-family: var(--font-plus-jakarta), "Plus Jakarta Sans", sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
+
+.font-editorial-quote {
+  font-family: var(--font-cormorant), "Cormorant Garamond", Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Atmospheric mist wash echoing the forest/mountain backdrop in reference */
+.editorial-mist-band {
+  background:
+    radial-gradient(ellipse 80% 55% at 15% 10%, rgba(255, 255, 255, 0.92), transparent 65%),
+    radial-gradient(ellipse 70% 60% at 90% 85%, rgba(226, 226, 222, 0.72), transparent 65%),
+    linear-gradient(180deg, #f6f6f4 0%, #eeeeeb 50%, #f5f5f3 100%);
+}
+
+/* Subtle diagonal architectural grid texture for POS & Admin chrome */
+.architectural-hairline-grid {
+  background-image:
+    linear-gradient(to right, rgba(13, 13, 13, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(13, 13, 13, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Signature semi-transparent caption strip on room strip cards */
+.room-overlay-strip {
+  background: rgba(13, 13, 13, 0.76);
+  backdrop-filter: blur(2px);
+}
+
+/* Subtle architectural editorial link with animated hairline underline */
+.editorial-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-plus-jakarta), "Plus Jakarta Sans", sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  padding-bottom: 4px;
+}
+
+.editorial-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background-color: currentColor;
+  transform-origin: left;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.editorial-link:hover::after {
+  transform: scaleX(0.45);
+}
+
+/* Sharp scrollbar for dense calendar / POS panels */
+.editorial-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.editorial-scroll::-webkit-scrollbar-track {
+  background: #f3f3f1;
+}
+
+.editorial-scroll::-webkit-scrollbar-thumb {
+  background: #c8c8c2;
+}
+
+.editorial-scroll::-webkit-scrollbar-thumb:hover {
+  background: #947632;
+}
+
+/* Smooth print styling for receipts & front-desk QR standee */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
 }
